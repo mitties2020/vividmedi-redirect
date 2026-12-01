@@ -13,12 +13,17 @@
   async function wallet(view) {
     const balReal = el("b", { class: "big-bal" }, fmtUSD(state.bal.real));
     const wagerV = el("span");
+    let signupBonusDepositRequired = false;
     const funV = el("span");
     const paintBal = () => {
       balReal.textContent = fmtUSD(state.bal.real);
       funV.textContent = fmtUSD(state.bal.fun);
-      wagerV.textContent = state.bal.wagerRemaining > 0 ? `${fmtUSD(state.bal.wagerRemaining)} left to wager before you can withdraw` : "Your balance is available to withdraw";
-      wagerV.className = state.bal.wagerRemaining > 0 ? "wager-pending" : "wager-ok";
+      const pending = [];
+      if (state.bal.wagerRemaining > 0) pending.push(`${fmtUSD(state.bal.wagerRemaining)} deposit wagering remaining`);
+      if (state.bal.bonusWagerRemaining > 0) pending.push(`${fmtUSD(state.bal.bonusWagerRemaining)} signup-bonus wagering remaining`);
+      if (signupBonusDepositRequired) pending.push("one confirmed deposit required before bonus winnings can be withdrawn");
+      wagerV.textContent = pending.length ? pending.join(" · ") : "Your balance is available to withdraw";
+      wagerV.className = pending.length ? "wager-pending" : "wager-ok";
     };
     const off = onBalance(paintBal); paintBal();
 
@@ -33,7 +38,7 @@
     const wdBtn = el("button", { class: "btn btn-primary btn-lg btn-block", type: "submit" }, "Request withdrawal");
     const histDep = el("div", { class: "table-wrap" });
     const histWd = el("div", { class: "table-wrap" });
-    let coins = [], selected = null, minWithdraw = 20, dailyMax = 10000, dailyLeft = null;
+    let coins = [], selected = null, minWithdraw = 20, dailyMax = 10000, dailyLeft = null, hasSelectedWithdrawCoin = false;
 
     const wdForm = el("form", { class: "wd-form", novalidate: true },
       el("div", { class: "wd-row" }, CQ.field("Coin", wdCoin), CQ.field("Network", wdNet)),
@@ -48,7 +53,7 @@
       wdEst.textContent = c && v > 0 ? `You'll receive ≈ ${fmtCrypto(v / c.usd)} ${c.sym} at ${fmtPrice(c.usd)} (live rate, fixed when you submit)` : `Minimum withdrawal ${fmtUSD(minWithdraw)} · maximum ${fmtUSD(dailyMax).replace(".00", "")} per 24 hours${dailyLeft != null && dailyLeft < dailyMax ? ` (${fmtUSD(dailyLeft)} left now)` : ""}`;
     }
     function fillNets() { const c = coins.find((x) => x.sym === wdCoin.value); wdNet.replaceChildren(...(c ? c.nets : []).map((n) => el("option", { value: n }, n))); est(); }
-    wdCoin.addEventListener("change", fillNets); wdAmt.addEventListener("input", est);
+    wdCoin.addEventListener("change", () => { hasSelectedWithdrawCoin = true; fillNets(); }); wdAmt.addEventListener("input", est);
     wdForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       wdMsg.textContent = ""; wdBtn.disabled = true;
@@ -163,6 +168,9 @@
         const w = await api("/api/wallet");
         const offerChanged = JSON.stringify(w.bonusOffer) !== JSON.stringify(bonusOffer);
         bonusOffer = w.bonusOffer || null;
+        signupBonusDepositRequired = !!w.signupBonusDepositRequired;
+        if (!hasSelectedWithdrawCoin && w.signupBonusCoin && wdCoin.options.length) { wdCoin.value = w.signupBonusCoin; fillNets(); }
+        paintBal();
         if (offerChanged && !activeReq && selected && coins.length) pickDeposit(coins.find((c) => c.sym === selected), true);
         const open = !activeReq && w.deposits.find((d) => d.status === "awaiting" && Date.now() - new Date(d.created_at).getTime() < 3600e3);
         if (open && coins.length) { const c = coins.find((x) => x.sym === open.coin); if (c) { selected = c.sym; CQ.$$(".coin-card", coinGrid).forEach((b) => b.classList.toggle("on", b.dataset.sym === c.sym)); showRequest(c, { id: open.id, amount: Number(open.amount).toFixed(c.sym === "TRX" ? 6 : 8), usd: open.usd, price: open.price, address: c.address, network: c.nets[0], lockedUntil: new Date(new Date(open.created_at).getTime() + 3600e3).toISOString() }); } }
@@ -251,7 +259,7 @@
     view.replaceChildren(head("🧾", "Bet history", "Your last 40 transactions"), el("div", { class: "panel" }, wrap));
     try {
       const { rows } = await api("/api/history");
-      const label = { bet: "Bet", win: "Win", deposit: "Deposit", withdraw: "Withdrawal", withdraw_refund: "Withdrawal refunded", cashback: "Cashback", referral: "Referral earnings", fun_topup: "Fun reload" };
+      const label = { bet: "Bet", win: "Win", deposit: "Deposit", withdraw: "Withdrawal", withdraw_refund: "Withdrawal refunded", cashback: "Cashback", signup_bonus: "Signup bonus", referral: "Referral earnings", fun_topup: "Fun reload" };
       wrap.replaceChildren(el("table", { class: "bets-table" }, el("thead", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "Mode"), el("th", {}, "Type"), el("th", {}, "Game"), el("th", { class: "num" }, "Amount"))),
         el("tbody", {}, rows.length ? rows.map((r) => el("tr", { class: ["win", "deposit", "cashback", "withdraw_refund"].includes(r.type) ? "won" : "" }, el("td", {}, when(r.at)), el("td", {}, el("span", { class: `mode-tag ${r.mode}` }, r.mode)), el("td", {}, label[r.type] || r.type), el("td", {}, r.game || "–"), el("td", { class: "num pay" }, `${["bet", "withdraw"].includes(r.type) ? "−" : "+"}${fmtUSD(r.amount)}`))) : el("tr", {}, el("td", { colspan: "5", class: "empty" }, "Nothing yet")))));
     } catch (e) { fail(e); }

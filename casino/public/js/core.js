@@ -27,11 +27,11 @@
   const cents = (v) => Math.floor((Number(v) || 0) * 100 + 1e-6) / 100;
 
   /* ---------- State ---------- */
-  const state = { me: null, bal: { fun: 0, real: 0, wagerRemaining: 0 }, mode: null };
+  const state = { me: null, bal: { fun: 0, real: 0, wagerRemaining: 0, bonusWagerRemaining: 0 }, mode: null };
   const listeners = new Set();
   function setBalances(r) {
     if (!r) return;
-    for (const k of ["fun", "real", "wagerRemaining"]) if (typeof r[k] === "number") state.bal[k] = r[k];
+    for (const k of ["fun", "real", "wagerRemaining", "bonusWagerRemaining"]) if (typeof r[k] === "number") state.bal[k] = r[k];
     listeners.forEach((fn) => fn(state.bal));
   }
   const onBalance = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };

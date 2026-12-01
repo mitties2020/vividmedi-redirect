@@ -184,6 +184,11 @@
     catch (e) { if (e.status !== 401) { document.body.innerHTML = `<p style="padding:30px;color:#fff">${e.message}</p>`; } else CQAuth.show(); return; }
     if (new URLSearchParams(location.search).get("reset")) { CQAuth.show(); return; }
     state.me = me;
+    const signupBonus = sessionStorage.getItem("cq-signup-bonus");
+    if (signupBonus) {
+      sessionStorage.removeItem("cq-signup-bonus");
+      setTimeout(() => CQ.toast("$" + signupBonus + " signup bonus credited. Complete the 20× wagering and deposit requirements before withdrawing bonus winnings."), 300);
+    }
     document.body.classList.remove("signed-out");
     $("#auth").hidden = true; $("#app").hidden = false;
     $("#brand-mark").innerHTML = CQ.logo(34, "lgb");

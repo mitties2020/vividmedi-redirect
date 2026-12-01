@@ -16,6 +16,7 @@ const GEO = require("./server/geoblock");
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, "public");
 const MICRO = 1e6;
+const SIGNUP_BONUS = { amount: 5, wager: 20 };
 const FUN_START = 1000 * MICRO;
 const CASHBACK_RATE = 0.2;
 const MIN_WITHDRAW = Number(process.env.MIN_WITHDRAW_USD || 20);
@@ -63,7 +64,10 @@ function debitAcct(acct, mode, micro) {
   const f = balField(mode);
   if (acct[f] < micro) throw new HttpError(402, mode === "real" ? "Not enough real balance. Deposit in the Wallet to keep playing." : "Not enough fun balance. Choose Play for fun again to reload $1,000.");
   acct[f] -= micro;
-  if (mode === "real") acct.wager_remaining = Math.max(0, acct.wager_remaining - micro);
+  if (mode === "real") {
+    acct.wager_remaining = Math.max(0, acct.wager_remaining - micro);
+    acct.bonus_wager_remaining = Math.max(0, acct.bonus_wager_remaining - micro);
+  }
 }
 function creditAcct(acct, mode, micro) { acct[balField(mode)] += micro; }
 
@@ -82,7 +86,7 @@ async function settleCashback(acct, ops) {
     acct.cashback_until = to;
   }
 }
-const balances = (acct) => ({ fun: usdx(acct.fun_balance), real: usdx(acct.real_balance), wagerRemaining: usd(acct.wager_remaining) });
+const balances = (acct) => ({ fun: usdx(acct.fun_balance), real: usdx(acct.real_balance), wagerRemaining: usd(acct.wager_remaining), bonusWagerRemaining: usd(acct.bonus_wager_remaining || 0), signupBonusCoin: acct.signup_bonus_coin || null, signupBonusClaimed: !!acct.signup_bonus_claimed });
 
 /* ---------- Auth ---------- */
 async function currentUser(req) {
@@ -129,17 +133,28 @@ route("POST", "/api/auth/register", async ({ req, res, body }) => {
   const pp = S.passwordProblem(body.password); if (pp) throw new HttpError(400, pp);
   if (body.password !== body.password2) throw new HttpError(400, "Passwords don't match.");
   if (!body.terms) throw new HttpError(400, "Please confirm you're 18 or over and accept the Terms & Conditions.");
+  const bonusCoin = String(body.bonusCoin || "BTC").toUpperCase();
+  if (!S.COINS.some((c) => c.sym === bonusCoin)) throw new HttpError(400, "Choose a supported crypto for your signup bonus.");
   let referredBy = null;
   const refCode = cookies(req).cq_ref;
   if (refCode && /^[a-z0-9]{4,16}$/i.test(refCode)) { const ref = await store.users.byRefCode(refCode); if (ref && ref.email !== email) referredBy = ref.id; }
-  const user = await store.users.create({ email, passHash: await S.hashPassword(body.password), referredBy });
+  const user = await store.users.create({ email, passHash: await S.hashPassword(body.password), referredBy, signupBonusCoin: bonusCoin });
+  if (user) await store.tx(user.id, async (acct, ops) => {
+    if (acct.signup_bonus_claimed) return;
+    const bonus = SIGNUP_BONUS.amount * MICRO;
+    acct.real_balance += bonus;
+    acct.bonus_wager_remaining += bonus * SIGNUP_BONUS.wager;
+    acct.signup_bonus_claimed = true;
+    acct.signup_bonus_coin = bonusCoin;
+    await ops.ledger({ mode: "real", type: "signup_bonus", amount: bonus, meta: { coin: bonusCoin, wager: SIGNUP_BONUS.wager } });
+  });
   if (user && referredBy) res.setHeader("Set-Cookie", `cq_ref=; Path=/; Max-Age=0; SameSite=Lax${PROD ? "; Secure" : ""}`);
   if (user) setImmediate(() => TG.alertAdmin("signups", `🆕 <b>New sign-up</b>\n${TG.esc(email)}${referredBy ? "\n<i>Invited by a referral link</i>" : ""}`).catch(() => {}));
   if (!REQUIRE_CONFIRM) {
     if (!user) throw new HttpError(409, "An account with that email already exists. Log in instead.");
     await store.users.setConfirmed(user.id);
     await startSession(res, user.id);
-    return { ok: true, loggedIn: true };
+    return { ok: true, loggedIn: true, signupBonus: user ? SIGNUP_BONUS.amount : 0 };
   }
   let target = user;
   if (!target) {
@@ -148,7 +163,7 @@ route("POST", "/api/auth/register", async ({ req, res, body }) => {
     else return { ok: true, emailSent: S.emailConfigured() };
   }
   const r = await sendConfirm(req, target).catch((e) => { console.error(e); return { sent: false }; });
-  return { ok: true, emailSent: r.sent };
+  return { ok: true, emailSent: r.sent, signupBonus: user ? SIGNUP_BONUS.amount : 0 };
 });
 
 route("GET", "/api/auth/confirm", async ({ url }) => {
@@ -207,7 +222,10 @@ route("POST", "/api/auth/reset", async ({ body }) => {
 
 route("GET", "/api/me", async ({ req }) => {
   const u = await requireUser(req);
-  return store.tx(u.id, async (acct, ops) => { await settleCashback(acct, ops); return { email: u.email, ...balances(acct), emailConfigured: S.emailConfigured() }; });
+  return store.tx(u.id, async (acct, ops) => {
+    await settleCashback(acct, ops);
+    return { email: u.email, ...balances(acct), signupBonusDepositRequired: acct.signup_bonus_claimed && !(await ops.hasCreditedDeposit()), emailConfigured: S.emailConfigured() };
+  });
 });
 
 /* ---------- Live support chat (site widget <-> owner's Telegram) ---------- */
@@ -267,7 +285,10 @@ route("GET", "/api/prices", async () => ({ coins: await S.prices(), at: new Date
 
 route("GET", "/api/wallet", async ({ req }) => {
   const u = await requireUser(req);
-  const out = await store.tx(u.id, async (acct, ops) => { await settleCashback(acct, ops); return balances(acct); });
+  const out = await store.tx(u.id, async (acct, ops) => {
+    await settleCashback(acct, ops);
+    return { ...balances(acct), signupBonusDepositRequired: acct.signup_bonus_claimed && !(await ops.hasCreditedDeposit()) };
+  });
   const [deps, wds] = await Promise.all([store.deposits(u.id), store.withdrawals(u.id)]);
   const used = await withdrawnLast24h(u.id);
   return { ...out, bonusOffer: { ...BONUS, eligible: !deps.some((d) => d.status === "credited" || d.status === "unconfirmed") }, minWithdraw: MIN_WITHDRAW, dailyMax: DAILY_WITHDRAW, dailyLeft: Math.max(0, usd(DAILY_WITHDRAW * MICRO - used)), deposits: deps.map((d) => ({ ...d, usd: usd(d.usd), bonus_usd: usd(d.bonus_usd || 0) })), withdrawals: wds.map((w) => ({ ...w, usd: usd(w.usd) })) };
@@ -287,6 +308,8 @@ route("POST", "/api/withdraw", async ({ req, body }) => {
     await settleCashback(acct, ops);
     if (await store.depositRequests.hasUnconfirmed(u.id)) throw new HttpError(400, "One of your deposits is still waiting for its first blockchain confirmation. You can withdraw once it confirms — usually within a few minutes.");
     if (acct.wager_remaining > 0) throw new HttpError(400, `Your deposits must be wagered 1× before withdrawing. $${usd(acct.wager_remaining).toFixed(2)} left to wager.`);
+    if (acct.bonus_wager_remaining > 0) throw new HttpError(400, `Your signup bonus must be wagered 20× before withdrawing. $${usd(acct.bonus_wager_remaining).toFixed(2)} left to wager.`);
+    if (acct.signup_bonus_claimed && !(await ops.hasCreditedDeposit())) throw new HttpError(400, "Make at least one deposit and wait for its blockchain confirmation before withdrawing winnings associated with your signup bonus.");
     if (acct.real_balance < amt) throw new HttpError(400, "That's more than your real balance.");
     const left = DAILY_WITHDRAW * MICRO - (await withdrawnLast24h(u.id));
     if (amt > left) throw new HttpError(400, left >= MIN_WITHDRAW * MICRO ? `You can withdraw up to $${DAILY_WITHDRAW.toLocaleString("en-US")} in any 24 hours. You have $${usd(left).toLocaleString("en-US", { minimumFractionDigits: 2 })} left right now.` : `You've reached the $${DAILY_WITHDRAW.toLocaleString("en-US")} withdrawal limit for the last 24 hours. You can withdraw more once earlier requests are over 24 hours old.`);

@@ -12,8 +12,14 @@ CREATE TABLE IF NOT EXISTS users (
   fun_balance BIGINT NOT NULL DEFAULT 0,
   real_balance BIGINT NOT NULL DEFAULT 0,
   wager_remaining BIGINT NOT NULL DEFAULT 0,
-  cashback_until TIMESTAMPTZ
+  cashback_until TIMESTAMPTZ,
+  bonus_wager_remaining BIGINT NOT NULL DEFAULT 0,
+  signup_bonus_claimed BOOLEAN NOT NULL DEFAULT FALSE,
+  signup_bonus_coin TEXT
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS bonus_wager_remaining BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_bonus_claimed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_bonus_coin TEXT;
 CREATE TABLE IF NOT EXISTS tokens (
   hash TEXT PRIMARY KEY,
   user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -140,11 +146,12 @@ const userRow = (r) => r && {
   id: num(r.id), email: r.email, pass_hash: r.pass_hash, confirmed: !!r.confirmed,
   created_at: new Date(r.created_at),
   fun_balance: num(r.fun_balance), real_balance: num(r.real_balance), wager_remaining: num(r.wager_remaining),
+  bonus_wager_remaining: num(r.bonus_wager_remaining || 0), signup_bonus_claimed: !!r.signup_bonus_claimed, signup_bonus_coin: r.signup_bonus_coin || null,
   cashback_until: r.cashback_until ? new Date(r.cashback_until) : null,
   ref_code: r.ref_code || null, telegram_chat_id: r.telegram_chat_id == null ? null : num(r.telegram_chat_id), referred_by: r.referred_by == null ? null : num(r.referred_by),
 };
 const betRow = (x) => x && { ...x, id: num(x.id), user_id: num(x.user_id), point: x.point == null ? null : num(x.point), odds: num(x.odds), stake: num(x.stake), payout: num(x.payout), commence_time: new Date(x.commence_time) };
-const ACCT_FIELDS = ["fun_balance", "real_balance", "wager_remaining", "cashback_until"];
+const ACCT_FIELDS = ["fun_balance", "real_balance", "wager_remaining", "cashback_until", "bonus_wager_remaining", "signup_bonus_claimed", "signup_bonus_coin"];
 
 /* ---------------- Postgres ---------------- */
 function pgStore(url) {
@@ -156,8 +163,8 @@ function pgStore(url) {
     kind: "postgres",
     async init() { await q(SCHEMA); },
     users: {
-      async create({ email, passHash, referredBy }) {
-        const r = await q("INSERT INTO users (email, pass_hash, referred_by) VALUES ($1, $2, $3) ON CONFLICT (email) DO NOTHING RETURNING *", [email, passHash, referredBy || null]);
+      async create({ email, passHash, referredBy, signupBonusCoin }) {
+        const r = await q("INSERT INTO users (email, pass_hash, referred_by, signup_bonus_coin) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING *", [email, passHash, referredBy || null, signupBonusCoin || null]);
         return userRow(r.rows[0]) || null;
       },
       async byTelegram(chatId) { return userRow((await q("SELECT * FROM users WHERE telegram_chat_id = $1", [chatId])).rows[0]); },
@@ -211,6 +218,7 @@ function pgStore(url) {
           async hasOtherDeposit(exceptId) {
             return (await client.query("SELECT 1 FROM deposits WHERE user_id = $1 AND id <> $2 AND status IN ('credited','unconfirmed') LIMIT 1", [userId, exceptId])).rowCount > 0;
           },
+          async hasCreditedDeposit() { return (await client.query("SELECT 1 FROM deposits WHERE user_id = $1 AND status = 'credited' LIMIT 1", [userId])).rowCount > 0; },
           async setDepositBonus(id, micro) { await client.query("UPDATE deposits SET bonus_usd = $2 WHERE id = $1 AND user_id = $3", [id, micro, userId]); },
           async matchDeposit(id, txid, status, usdMicro, price) {
             const r = await client.query("UPDATE deposits SET status = $3, txid = $2, usd = $4, price = $5 WHERE id = $1 AND user_id = $6 AND status IN ('awaiting','expired') RETURNING id", [id, txid, status, usdMicro, price, userId]);
@@ -226,7 +234,7 @@ function pgStore(url) {
           },
         };
         const out = await fn(acct, ops);
-        await client.query("UPDATE users SET fun_balance = $2, real_balance = $3, wager_remaining = $4, cashback_until = $5 WHERE id = $1", [userId, acct.fun_balance, acct.real_balance, acct.wager_remaining, acct.cashback_until]);
+        await client.query("UPDATE users SET fun_balance = $2, real_balance = $3, wager_remaining = $4, cashback_until = $5, bonus_wager_remaining = $6, signup_bonus_claimed = $7, signup_bonus_coin = $8 WHERE id = $1", [userId, acct.fun_balance, acct.real_balance, acct.wager_remaining, acct.cashback_until, acct.bonus_wager_remaining, acct.signup_bonus_claimed, acct.signup_bonus_coin]);
         await client.query("COMMIT");
         return out;
       } catch (e) {
@@ -323,9 +331,9 @@ function memStore() {
     kind: "memory",
     async init() {},
     users: {
-      async create({ email, passHash, referredBy }) {
+      async create({ email, passHash, referredBy, signupBonusCoin }) {
         if (byEmail.has(email)) return null;
-        const u = { id: ++uid, email, pass_hash: passHash, confirmed: false, created_at: new Date(), fun_balance: 0, real_balance: 0, wager_remaining: 0, cashback_until: null, ref_code: null, referred_by: referredBy || null };
+        const u = { id: ++uid, email, pass_hash: passHash, confirmed: false, created_at: new Date(), fun_balance: 0, real_balance: 0, wager_remaining: 0, cashback_until: null, bonus_wager_remaining: 0, signup_bonus_claimed: false, signup_bonus_coin: signupBonusCoin || null, ref_code: null, referred_by: referredBy || null };
         users.set(u.id, u); byEmail.set(email, u.id); return { ...u };
       },
       async byEmail(email) { const id = byEmail.get(email); return id ? { ...users.get(id) } : null; },
@@ -363,6 +371,7 @@ function memStore() {
           async deposit(row) { const d = { id: ++did, user_id: userId, status: "credited", created_at: new Date(), ...row }; pending.deposits.push(d); return d.id; },
           async sumWindow(mode, from, to) { return sum(userId, mode, from, to); },
           async hasOtherDeposit(exceptId) { return deposits.some((x) => x.user_id === userId && x.id !== exceptId && (x.status === "credited" || x.status === "unconfirmed")); },
+          async hasCreditedDeposit() { return deposits.some((x) => x.user_id === userId && x.status === "credited") || pending.deposits.some((x) => x.user_id === userId && x.status === "credited"); },
           async setDepositBonus(id, micro) { pending.settle.push(() => { const d = deposits.find((x) => x.id === id); if (d) d.bonus_usd = micro; }); },
           async matchDeposit(id, txid, status, usdMicro, price) { const d = deposits.find((x) => x.id === id && x.user_id === userId && (x.status === "awaiting" || x.status === "expired")); if (!d) return false; if (deposits.some((x) => x.coin === d.coin && x.txid && x.txid.toLowerCase() === String(txid).toLowerCase())) return false; pending.settle.push(() => Object.assign(d, { status, txid, usd: usdMicro, price })); return true; },
           async referralReward(r) { const k = `${userId}:${r.user_id}:${new Date(r.week_start).toISOString()}`; if (rrewards.has(k) || pending.rr.has(k)) return false; pending.rr.set(k, { referrer_id: userId, ...r, week_start: new Date(r.week_start), created_at: new Date() }); return true; },
