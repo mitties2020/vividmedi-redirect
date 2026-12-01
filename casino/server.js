@@ -742,6 +742,40 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(301, { Location: CANON.origin + url.pathname + url.search, "Cache-Control": "public, max-age=3600" });
     return res.end();
   }
+  // Standalone owner console: exact read-only shell/assets, never the player SPA.
+  // All administrative data and actions still require the existing server-side ADMIN_TOKEN.
+  if (["/owner-admin", "/owner-admin/", "/owner-admin/bootstrap.js", "/owner-admin/admin.js", "/owner-admin/style.css"].includes(url.pathname)) {
+    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "Method not allowed");
+    if (url.pathname === "/owner-admin" || url.pathname === "/owner-admin/") {
+      return send(res, 200, '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CareQuay Owner Console</title><link rel="stylesheet" href="/owner-admin/style.css"><script defer src="/owner-admin/bootstrap.js"></script><script defer src="/owner-admin/admin.js"></script></head><body><main id="owner-view" style="max-width:1100px;margin:24px auto;padding:16px"></main></body></html>', { "Content-Type": "text/html; charset=utf-8" });
+    }
+    if (url.pathname === "/owner-admin/bootstrap.js") {
+      const script = `"use strict";
+window.CQPages = {};
+window.CQ = {
+  el(tag, attrs = {}, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") n.className = v;
+      else if (k === "style" && typeof v === "object") Object.assign(n.style, v);
+      else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? "" : v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(kid));
+    return n;
+  },
+  fmtUSD(v) { return Number(v || 0).toLocaleString("en-US", { style: "currency", currency: "USD" }); },
+  toast(msg) { window.alert(String(msg)); }
+};
+document.addEventListener("DOMContentLoaded", () => CQPages.admin(document.getElementById("owner-view")));`;
+      return send(res, 200, script, { "Content-Type": "text/javascript; charset=utf-8" });
+    }
+    const asset = url.pathname === "/owner-admin/admin.js" ? "js/admin.js" : "css/casino.css";
+    try {
+      return send(res, 200, fs.readFileSync(path.join(PUBLIC, asset)), { "Content-Type": TYPES[path.extname(asset)] });
+    } catch { return send(res, 404, "Not found"); }
+  }
   // Country block (server/geoblock.js). Owner/infra endpoints are exempt: they need ADMIN_TOKEN or CRON_KEY.
   const geoExempt = url.pathname === "/robots.txt" || /^\/google[0-9a-f]+\.html$/.test(url.pathname) || /^\/api\/(admin\/|cron$|health$)/.test(url.pathname);
   if (!geoExempt) {
