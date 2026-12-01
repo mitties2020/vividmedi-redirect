@@ -11,6 +11,7 @@ const createSports = require("./server/sports");
 const createSite = require("./server/site");
 const createTelegram = require("./server/telegram");
 const createChain = require("./server/chain");
+const GEO = require("./server/geoblock");
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, "public");
@@ -741,6 +742,16 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(301, { Location: CANON.origin + url.pathname + url.search, "Cache-Control": "public, max-age=3600" });
     return res.end();
   }
+  // Country block (server/geoblock.js). Owner/infra endpoints are exempt: they need ADMIN_TOKEN or CRON_KEY.
+  const geoExempt = url.pathname === "/robots.txt" || /^\/google[0-9a-f]+\.html$/.test(url.pathname) || /^\/api\/(admin\/|cron$|health$)/.test(url.pathname);
+  if (!geoExempt) {
+    const geo = GEO.check(req);
+    if (geo === "blocked") {
+      if (url.pathname.startsWith("/api/")) return send(res, 451, { error: "CareQuay isn't available in your region." });
+      return send(res, 451, GEO.BLOCK_PAGE, { "Content-Type": "text/html; charset=utf-8" });
+    }
+    if (geo === "unknown" && url.pathname.startsWith("/api/")) return send(res, 503, { error: "Temporarily unavailable. Please try again in a few minutes." }, { "Retry-After": "300" });
+  }
   if (!url.pathname.startsWith("/api/")) {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "Method not allowed");
     try {
@@ -771,6 +782,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+GEO.refresh();
 store.init().then(() => server.listen(PORT, () => { TG.init().then(runJobs); console.log(`CareQuay Casino on :${PORT} (store: ${store.kind}, email: ${S.emailConfigured() ? "on" : "log only"})`); }))
   .catch((e) => { console.error("Startup failed:", e); process.exit(1); });
 

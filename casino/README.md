@@ -32,6 +32,11 @@ withdrawal requests, 20% weekly cashback (Sunday 22:00 UTC).
 | `TG_POST_HOURS` | UTC hours for the daily fixtures posts (default `1,11` = 9am and 7pm Perth) |
 | `CRON_KEY` | Secret for `/api/cron?key=…` — an outside pinger can run background jobs and keep the free server awake |
 | `SPORTS_LEAGUES` | Optional comma list of league keys to offer instead of the defaults |
+| `GEO_SOURCE_URL` | Optional override for the APNIC delegation file used to block Australian IP addresses (see `server/geoblock.js`) |
+
+## Country blocking
+Visitors from Australian IP addresses get a "not available in your region" page, and the API answers 451, so they can't sign up, log in, deposit or play.
+The address list is downloaded from APNIC at start-up and refreshed every 12 hours; until it loads, the API answers 503. `/api/admin/*`, `/api/cron` and `/api/health` are exempt (they need their own secrets). IP blocking doesn't stop VPN users.
 
 Without email settings, confirmation/reset links are written to the server log.
 
