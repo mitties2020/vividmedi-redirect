@@ -16,7 +16,7 @@ const GEO = require("./server/geoblock");
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, "public");
 const MICRO = 1e6;
-const SIGNUP_BONUS = { amount: 5, wager: 20 };
+const SIGNUP_BONUS = { amount: 0, wager: 20 };
 const FUN_START = 1000 * MICRO;
 const CASHBACK_RATE = 0.2;
 const MIN_WITHDRAW = Number(process.env.MIN_WITHDRAW_USD || 20);
@@ -134,12 +134,12 @@ route("POST", "/api/auth/register", async ({ req, res, body }) => {
   if (body.password !== body.password2) throw new HttpError(400, "Passwords don't match.");
   if (!body.terms) throw new HttpError(400, "Please confirm you're 18 or over and accept the Terms & Conditions.");
   const bonusCoin = String(body.bonusCoin || "BTC").toUpperCase();
-  if (!S.COINS.some((c) => c.sym === bonusCoin)) throw new HttpError(400, "Choose a supported crypto for your signup bonus.");
+  if (SIGNUP_BONUS.amount > 0 && !S.COINS.some((c) => c.sym === bonusCoin)) throw new HttpError(400, "Choose a supported crypto for your signup bonus.");
   let referredBy = null;
   const refCode = cookies(req).cq_ref;
   if (refCode && /^[a-z0-9]{4,16}$/i.test(refCode)) { const ref = await store.users.byRefCode(refCode); if (ref && ref.email !== email) referredBy = ref.id; }
-  const user = await store.users.create({ email, passHash: await S.hashPassword(body.password), referredBy, signupBonusCoin: bonusCoin });
-  if (user) await store.tx(user.id, async (acct, ops) => {
+  const user = await store.users.create({ email, passHash: await S.hashPassword(body.password), referredBy, signupBonusCoin: SIGNUP_BONUS.amount > 0 ? bonusCoin : null });
+  if (user && SIGNUP_BONUS.amount > 0) await store.tx(user.id, async (acct, ops) => {
     if (acct.signup_bonus_claimed) return;
     const bonus = SIGNUP_BONUS.amount * MICRO;
     acct.real_balance += bonus;
