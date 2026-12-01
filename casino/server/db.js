@@ -441,5 +441,10 @@ function memStore() {
 }
 
 module.exports = function createStore() {
+  // Never run real money on the in-memory store: balances would vanish on every restart.
+  if (!process.env.DATABASE_URL && process.env.NODE_ENV === "production") {
+    console.error("DATABASE_URL is not set. Refusing to start in production without a database.");
+    process.exit(1);
+  }
   return process.env.DATABASE_URL ? pgStore(process.env.DATABASE_URL) : memStore();
 };
