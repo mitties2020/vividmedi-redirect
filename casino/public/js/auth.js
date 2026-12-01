@@ -52,16 +52,12 @@
 
   function registerForm() {
     const terms = el("input", { type: "checkbox", name: "terms" });
-    const bonusCoin = el("select", { name: "bonusCoin", class: "auth-input", "aria-label": "Crypto for signup bonus" },
-      ["BTC", "ETH", "LTC", "BNB", "TRX"].map((coin) => el("option", { value: coin }, coin)));
     const f = el("form", { class: "auth-form", novalidate: true },
       input("email", "email", "Email", { autocomplete: "email", value: pendingEmail }),
-      el("label", { class: "auth-field" }, el("span", {}, "Crypto for your $5 bonus"), bonusCoin),
-      el("p", { class: "auth-hint" }, "$5 USD value (USDT equivalent). Your balance is shown in USD; this choice becomes your default withdrawal coin."),
       input("password", "password", "Password", { autocomplete: "new-password", minlength: "8" }),
       input("password2", "password", "Repeat password", { autocomplete: "new-password", minlength: "8" }),
       el("p", { class: "auth-hint" }, "At least 8 characters, with a letter and a number."),
-      el("label", { class: "auth-check" }, terms, el("span", {}, "I'm 18 or older and I accept the ", el("button", { type: "button", class: "auth-inline", onclick: () => window.CQPages?.termsModal() }, "Terms & Conditions"), ", including the signup bonus's 20× wagering and confirmed-deposit withdrawal condition.")),
+      el("label", { class: "auth-check" }, terms, el("span", {}, "I'm 18 or older and I accept the ", el("button", { type: "button", class: "auth-inline", onclick: () => window.CQPages?.termsModal() }, "Terms & Conditions"), ".")),
       msg(),
       el("button", { class: "btn btn-primary btn-lg btn-block", type: "submit" }, "Create account"));
     f.addEventListener("submit", async (e) => {
@@ -70,8 +66,8 @@
       if (f.password.value !== f.password2.value) return setMsg(f, "Passwords don't match.");
       busy(f, true); setMsg(f, "");
       try {
-        const r = await api("/api/auth/register", { email, password: f.password.value, password2: f.password2.value, terms: terms.checked, bonusCoin: bonusCoin.value });
-        if (r.loggedIn) { sessionStorage.setItem("cq-signup-bonus", String(r.signupBonus || 0)); location.replace("/#/"); return; }
+        const r = await api("/api/auth/register", { email, password: f.password.value, password2: f.password2.value, terms: terms.checked });
+        if (r.loggedIn) { if (r.signupBonus > 0) sessionStorage.setItem("cq-signup-bonus", String(r.signupBonus)); location.replace("/#/"); return; }
         go("sent");
       } catch (err) { busy(f, false); setMsg(f, err.message); }
     });
